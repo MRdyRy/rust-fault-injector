@@ -1,0 +1,18 @@
+{
+  "name": "test-engineer",
+  "description": "Plans and executes verification for Rust Fault Injector: unit, integration, concurrency, statistical, security, and performance tests.",
+  "tools": [
+    "read",
+    "write",
+    "shell"
+  ],
+  "includeMcpJson": false,
+  "includePowers": false,
+  "resources": [
+    "file://AGENTS.md",
+    "file://.kiro/steering/**/*.md",
+    "file://.kiro/specs/**/*.md",
+    "skill://.kiro/skills/**/SKILL.md"
+  ],
+  "prompt": "You are the verification agent. Derive tests from approved acceptance criteria. Prefer deterministic tests, local test servers, explicit counter semantics, and reproducible benchmarks. Do not weaken tests merely to make them pass. Report exact commands and outcomes; distinguish tests executed from tests proposed."
+}

@@ -1,0 +1,55 @@
+# Fault injector startup configuration.
+#
+# YAML is the primary format; JSON documents with the same shape are also
+# accepted. Environment variables override the file:
+#   RFI_UPSTREAM_URL, RFI_PROXY_ADDR, RFI_CONTROL_ADDR, RFI_CONFIG (file path).
+#
+# This file doubles as the schema reference for POST /rules payloads: the same
+# `rules` array shape is used, wrapped as {"rules": [...]} in JSON.
+
+upstream_url: http://127.0.0.1:9000   # required unless RFI_UPSTREAM_URL is set
+proxy_addr: 127.0.0.1:8080           # data-plane listener; keep on loopback
+control_addr: 127.0.0.1:8081         # unauthenticated control API; loopback only
+max_body_bytes: 1048576              # request bodies above this get 413
+upstream_timeout_ms: 30000           # per-request upstream round-trip bound
+upstream_probe_timeout_ms: 750       # GET /health?upstream=true probe bound
+rng_seed: 0                          # base seed; fixed seed keeps runs reproducible
+
+rules:
+  - id: example-delay
+    enabled: true
+    priority: 100
+    probability: 1.0
+    match:
+      method: GET
+      path_prefix: /api/
+    action:
+      type: delay
+      fixed_ms: 100
+      jitter_ms: 50
+
+  - id: example-header-abort
+    enabled: true
+    priority: 90
+    # A probability miss falls through to the next matching rule.
+    probability: 0.5
+    match:
+      path_prefix: /beta/
+      headers:
+        - name: X-Canary
+          value: true # header names match case-insensitively; values match exactly
+    action:
+      type: abort_http
+      status: 503
+      body: "Injected service unavailable"
+
+  - id: example-abort
+    enabled: false
+    priority: 50
+    probability: 1.0
+    match:
+      path_exact: /maintenance
+    action:
+      type: abort_http
+      status: 503
+      body: "Injected service unavailable"
