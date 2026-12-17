@@ -1,0 +1,35 @@
+# Container-ready startup configuration for the Rust Fault Injector Sidecar.
+# Mount read-only at /etc/rfi/rules.yaml and set RFI_CONFIG to this path
+# (the image sets that default already). Listener addresses and upstream are
+# provided by environment variables at runtime; only rules and policy limits
+# belong in this file.
+#
+# Author: Rudy Ryanto.
+
+max_body_bytes: 1048576
+upstream_timeout_ms: 30000
+upstream_probe_timeout_ms: 750
+rng_seed: 0
+
+rules:
+  - id: container-demo-delay
+    enabled: true
+    priority: 100
+    probability: 1.0
+    match:
+      path_prefix: /api/
+    action:
+      type: delay
+      fixed_ms: 300
+      jitter_ms: 0
+
+  - id: container-demo-abort
+    enabled: true
+    priority: 90
+    probability: 1.0
+    match:
+      path_exact: /maintenance
+    action:
+      type: abort_http
+      status: 503
+      body: "Injected service unavailable"

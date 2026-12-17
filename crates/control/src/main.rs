@@ -34,6 +34,29 @@ fn config_path_from_args() -> Option<PathBuf> {
     std::env::var("RFI_CONFIG").ok().map(PathBuf::from)
 }
 
+/// Wait for either SIGINT (Ctrl-C) or SIGTERM.
+///
+/// Container orchestrators (`docker stop`, Compose, Kubernetes) deliver
+/// SIGTERM, while interactive runs deliver SIGINT; with an exec-form
+/// entrypoint the binary is PID 1 and would otherwise ignore unhandled
+/// SIGTERM until the orchestrator escalates to SIGKILL.
+async fn await_shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await?;
+    }
+    Ok(())
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = load_config(config_path_from_args().as_deref())?;
 
@@ -85,7 +108,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    tokio::signal::ctrl_c().await?;
+    await_shutdown_signal().await?;
     tracing::info!("shutdown signal received; exiting");
     proxy_server.abort();
     control_server.abort();

@@ -1,0 +1,133 @@
+# Local end-to-end stack for the containerized Rust Fault Injector Sidecar.
+# Author: Rudy Ryanto. See docs/DOCKER.md for configuration reference.
+#
+#   docker compose up -d upstream rfi          # sidecar + disposable upstream
+#   docker compose --profile test run --rm client   # acceptance assertions
+#   docker compose --profile config up -d rfi-config   # read-only mount demo
+#
+# The control plane (rfi:8081) is reachable only inside this compose network
+# and is intentionally NOT published: the control API is unauthenticated.
+
+services:
+  upstream:
+    image: traefik/whoami:v1.11
+    restart: unless-stopped
+
+  rfi:
+    build:
+      context: .
+      args:
+        APP_VERSION: 0.1.0
+    image: rfi-control:local
+    environment:
+      RFI_UPSTREAM_URL: http://upstream:80
+      # Loopback defaults are unusable for a published data plane; scope the
+      # listeners to the container network explicitly.
+      RFI_PROXY_ADDR: 0.0.0.0:8080
+      RFI_CONTROL_ADDR: 0.0.0.0:8081
+    ports:
+      - "8080:8080"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - upstream
+    restart: unless-stopped
+
+  # Same image, exercising a read-only volume-mounted configuration file.
+  rfi-config:
+    image: rfi-control:local
+    profiles:
+      - config
+    environment:
+      RFI_UPSTREAM_URL: http://upstream:80
+      RFI_PROXY_ADDR: 0.0.0.0:8080
+      RFI_CONTROL_ADDR: 0.0.0.0:8081
+      RFI_CONFIG: /etc/rfi/rules.yaml
+    volumes:
+      - ./config/docker/rules.yaml:/etc/rfi/rules.yaml:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - upstream
+    restart: unless-stopped
+
+  # One-shot acceptance client. Runs assertions against the proxy and
+  # control planes from inside the compose network.
+  client:
+    image: curlimages/curl:8.11.1
+    profiles:
+      - test
+    depends_on:
+      rfi:
+        condition: service_healthy
+    restart: "no"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        PROXY=http://rfi:8080
+        CTRL=http://rfi:8081
+
+        assert() { printf 'PASS %s\n' "$$1"; }
+
+        # 1. Pass-through forwarding through the containerized proxy.
+        code=$$(curl -s -o /tmp/passthrough -w '%{http_code}' "$$PROXY/")
+        [ "$$code" = "200" ] || { echo "FAIL passthrough status $$code"; exit 1; }
+        grep -q 'Hostname' /tmp/passthrough || { echo "FAIL passthrough body"; exit 1; }
+        assert "pass-through forwarding"
+
+        # 2. Live rule update: delay + abort rules published via the control API.
+        curl -fsS -H 'Content-Type: application/json' -d '{"rules":[
+          {"id":"t-delay","enabled":true,"priority":100,"probability":1.0,
+           "match":{"path_prefix":"/api/"},
+           "action":{"type":"delay","fixed_ms":300,"jitter_ms":0}},
+          {"id":"t-abort","enabled":true,"priority":90,"probability":1.0,
+           "match":{"path_exact":"/maintenance"},
+           "action":{"type":"abort_http","status":503,"body":"Injected service unavailable"}}
+        ]}' "$$CTRL/rules" | grep -q '"count":2' || { echo "FAIL live rule publish"; exit 1; }
+        assert "live rule update accepted"
+
+        # 3. Delay fault: forwarded but observably delayed (>=300 ms rule + margin).
+        elapsed=$$(curl -s -o /dev/null -w '%{time_total}' "$$PROXY/api/data")
+        awk -v t="$$elapsed" 'BEGIN { if (t < 0.25) exit 1 }' || { echo "FAIL delay timing $$elapsed"; exit 1; }
+        assert "delay fault inside container"
+
+        # 4. Abort fault: injected status/body, upstream untouched by this path.
+        acode=$$(curl -s -o /tmp/abort -w '%{http_code}' "$$PROXY/maintenance")
+        [ "$$acode" = "503" ] || { echo "FAIL abort status $$acode"; exit 1; }
+        grep -q 'Injected service unavailable' /tmp/abort || { echo "FAIL abort body"; exit 1; }
+        assert "abort fault inside container"
+
+        # 5. Stats counters moved for delayed and aborted paths.
+        stats=$$(curl -fsS "$$CTRL/stats")
+        echo "$$stats" | grep -q '"delayed":[1-9]' || { echo "FAIL delayed counter"; exit 1; }
+        echo "$$stats" | grep -q '"aborted":[1-9]' || { echo "FAIL aborted counter"; exit 1; }
+        echo "$$stats" | grep -q '"passed":[1-9]' || { echo "FAIL passed counter"; exit 1; }
+        assert "stats counters"
+
+        # 6. Invalid rule update rejected with 400; prior ruleset stays active.
+        icode=$$(curl -s -o /tmp/invalid -w '%{http_code}' -H 'Content-Type: application/json' \
+          -d '{"rules":[{"id":"bad","priority":1,"probability":5.0,"match":{},
+                "action":{"type":"delay","fixed_ms":1,"jitter_ms":0}}]}' "$$CTRL/rules")
+        [ "$$icode" = "400" ] || { echo "FAIL invalid update status $$icode"; exit 1; }
+        assert "invalid update rejected"
+
+        # 7. Prior behavior preserved after the rejected update.
+        mcode=$$(curl -s -o /dev/null -w '%{http_code}' "$$PROXY/maintenance")
+        [ "$$mcode" = "503" ] || { echo "FAIL behavior after invalid update $$mcode"; exit 1; }
+        assert "prior ruleset preserved"
+
+        # 8. Health endpoint semantics.
+        hcode=$$(curl -s -o /tmp/health -w '%{http_code}' "$$CTRL/health")
+        [ "$$hcode" = "200" ] || { echo "FAIL health status $$hcode"; exit 1; }
+        grep -q '"status":"ok"' /tmp/health || { echo "FAIL health body"; exit 1; }
+        assert "health endpoint"
+
+        echo "ALL CONTAINER ACCEPTANCE ASSERTIONS PASSED"

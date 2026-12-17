@@ -1,0 +1,26 @@
+# Keep the build context to exactly what the Dockerfile COPYs.
+.git
+.gitignore
+.DS_Store
+**/.DS_Store
+
+# Build artifacts and toolchain state.
+target
+
+# Local/agent metadata and documentation: never needed inside the image.
+.kiro
+AGENTS.md
+README.md
+docs
+
+# Container/test orchestration files themselves are not build inputs.
+compose.yaml
+compose.*.yaml
+scripts
+
+# Host-side configuration examples; runtime config is mounted or env-driven.
+config
+
+# IDE/editor state.
+.idea
+.vscode

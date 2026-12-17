@@ -65,6 +65,18 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace          # 55 tests: unit, property, integration, statistical
 ```
 
+## Docker
+
+Production container: multi-stage musl static build on `gcr.io/distroless/static-debian12`, non-root (65532), exec-form entrypoint with SIGTERM handling, `HEALTHCHECK` backed by the real `GET /health` endpoint, read-only-root-filesystem compatible, multi-arch (linux/amd64, linux/arm64).
+
+```sh
+docker compose build rfi
+docker run --rm -e RFI_UPSTREAM_URL=http://upstream:80 -e RFI_PROXY_ADDR=0.0.0.0:8080 -p 8080:8080 rfi-control:local
+```
+
+Configuration is entirely runtime-driven (`RFI_*` environment variables, optional read-only mounted YAML). Full build, run, healthcheck, troubleshooting, and release procedures: `docs/DOCKER.md`.
+
+
 Architecture: `crates/core` (transport-agnostic domain), `crates/proxy` (data plane), `crates/control` (control plane plus the `rfi-control` binary). Dependency direction is core ← proxy ← control; domain logic never touches HTTP framework types.
 
 ## Documentation
